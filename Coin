@@ -1,0 +1,834 @@
+# Nevercare Coin Advisor — Next.js 14 Webapp (App Router)
+
+Een deploy‑klare webapp om elke maand (1e vd maand) **één Bitvavo‑coin ≤ €1** te adviseren voor een **€50** aankoop. Inclusief: Top‑5 lijst, scoring, caching per maand, “Mark as bought”, optionele Supabase‑persistente opslag en Vercel cron.
+
+---
+
+## 🗂 Projectstructuur
+```
+.
+├─ package.json
+├─ next.config.js
+├─ tsconfig.json
+├─ postcss.config.js
+├─ tailwind.config.js
+├─ .gitignore
+├─ .env.example
+├─ public/
+│  └─ embed.html
+└─ src/
+   ├─ app/
+   │  ├─ globals.css
+   │  ├─ layout.tsx
+   │  ├─ page.tsx
+   │  └─ api/
+   │     ├─ recommend/route.ts
+   │     ├─ cron/route.ts
+   │     └─ purchase/route.ts
+   ├─ components/
+   │  ├─ Badge.tsx
+   │  ├─ Card.tsx
+   │  ├─ Spinner.tsx
+   │  └─ Table.tsx
+   ├─ lib/
+   │  ├─ bitvavo.ts
+   │  ├─ scoring.ts
+   │  ├─ storage.ts
+   │  └─ util.ts
+   └─ types.ts
+```
+
+---
+
+## 📦 package.json
+```json
+{
+  "name": "nevercare-coin-advisor",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.4",
+    "next": "^14.2.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "@types/react": "^18.2.66",
+    "@types/react-dom": "^18.2.22",
+    "autoprefixer": "^10.4.19",
+    "eslint": "^8.57.0",
+    "eslint-config-next": "^14.2.5",
+    "postcss": "^8.4.38",
+    "tailwindcss": "^3.4.7",
+    "typescript": "^5.5.4"
+  }
+}
+```
+
+---
+
+## 🔧 next.config.js
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+};
+module.exports = nextConfig;
+```
+
+---
+
+## 🧠 tsconfig.json
+```json
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["dom", "dom.iterable", "es2020"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/src/*": ["src/*"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx"],
+  "exclude": ["node_modules"]
+}
+```
+
+---
+
+## 🧪 postcss.config.js
+```js
+module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+```
+
+---
+
+## 🎨 tailwind.config.js
+```js
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: [
+    "./src/app/**/*.{ts,tsx}",
+    "./src/components/**/*.{ts,tsx}"
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+}
+```
+
+---
+
+## 🧷 .gitignore
+```gitignore
+# dependencies
+/node_modules
+
+# production
+/.next
+/out
+
+# misc
+.env.local
+.env.*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+```
+
+---
+
+## 🔐 .env.example
+```env
+NEXT_PUBLIC_SITE_URL=https://app.nevercare.nl
+
+# Cron endpoint protection
+e.g. CRON calls /api/cron?secret=THIS_VALUE
+CRON_SECRET=choose-a-long-random-string
+
+# Optional: protect “Mark as bought” endpoint (server-side)
+PURCHASE_SECRET=optional-6+char-pin
+
+# Optional persistence via Supabase (otherwise in-memory fallback)
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE=
+SUPABASE_ANON_KEY=
+```
+
+---
+
+## 🗞 public/embed.html
+```html
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nevercare Coin Advisor – Embed</title>
+</head>
+<body style="margin:0;background:#f6f7f9;">
+  <iframe src="/" width="100%" height="100%" style="border:0;position:fixed;inset:0;"></iframe>
+</body>
+</html>
+```
+
+---
+
+## 🎛 src/app/globals.css
+```css
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body { height: 100%; }
+```
+
+---
+
+## 🧱 src/app/layout.tsx
+```tsx
+import "./globals.css";
+
+export const metadata = {
+  title: "Nevercare Coin Advisor",
+  description: "Monthly €50 recommendation for Bitvavo coins ≤ €1"
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body className="min-h-screen bg-gray-50 text-gray-900">
+        <div className="max-w-5xl mx-auto p-6">
+          <header className="mb-6">
+            <h1 className="text-2xl font-bold">Nevercare Coin Advisor</h1>
+            <p className="text-sm opacity-70">Every month, pick one coin ≤ €1. Budget: €50. Not financial advice.</p>
+          </header>
+          {children}
+          <footer className="mt-10 text-xs opacity-60">Built for Friso • Data: Bitvavo public API • This is not financial advice.</footer>
+        </div>
+      </body>
+    </html>
+  );
+}
+```
+
+---
+
+## 🧱 src/app/page.tsx
+```tsx
+'use client';
+import { useEffect, useMemo, useState } from 'react';
+import Card from "@/src/components/Card";
+import Table from "@/src/components/Table";
+import Spinner from "@/src/components/Spinner";
+import Badge from "@/src/components/Badge";
+
+function euro(n: number) { return new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).format(n); }
+function pc(n: number) { return (n*100).toFixed(1) + '%'; }
+
+export default function Page() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string|null>(null);
+  const [msg, setMsg] = useState<string|null>(null);
+
+  useEffect(()=>{
+    (async()=>{
+      try {
+        const r = await fetch('/api/recommend', { cache: 'no-store' });
+        const j = await r.json();
+        setData(j);
+      } catch (e:any) {
+        setErr(e?.message || 'Failed to load');
+      } finally { setLoading(false); }
+    })();
+  },[]);
+
+  const shareUrl = useMemo(()=>{
+    const base = (process?.env?.NEXT_PUBLIC_SITE_URL as string) || window.location.origin;
+    return base;
+  },[]);
+
+  async function markAsBought() {
+    if (!data?.pick) return;
+    let pin: string | null = null;
+    // If you set a server-side PURCHASE_SECRET, optionally ask a PIN from UI
+    if (process.env.NEXT_PUBLIC_PURCHASE_PIN) {
+      pin = prompt('Enter purchase PIN');
+      if (!pin) return;
+    }
+    setMsg(null);
+    setErr(null);
+    const res = await fetch('/api/purchase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month: data.month, base: data.pick.base, pin })
+    });
+    if (!res.ok) {
+      const t = await res.text();
+      setErr(t || 'Failed to mark purchase');
+      return;
+    }
+    setMsg(`Marked ${data.pick.base} as bought for ${data.month}.`);
+  }
+
+  return (
+    <>
+      <Card title="Advice of the Month" aside={loading ? <Spinner/> : data?.month && <Badge>{data.month}</Badge>}>
+        {loading && <p className="text-sm opacity-70">Calculating recommendation…</p>}
+        {err && <p className="text-sm text-red-600">{err}</p>}
+        {msg && <p className="text-sm text-green-700">{msg}</p>}
+        {!loading && data?.pick && (
+          <div className="grid md:grid-cols-2 gap-4">
+            <div>
+              <div className="text-2xl font-bold">{data.pick.base} <span className="text-lg font-normal opacity-60">({data.pick.market})</span></div>
+              <div className="mt-1 text-sm opacity-70">Price now: {euro(data.pick.price)} • 24h EUR vol: {euro(data.pick.volumeQuote)}</div>
+              <ul className="mt-3 text-sm space-y-1">
+                <li>7‑day momentum: <strong>{pc(data.pick.mom7d)}</strong></li>
+                <li>30‑day momentum: <strong>{pc(data.pick.mom30d)}</strong></li>
+                <li>30‑day volatility (stdev of daily returns): <strong>{(data.pick.vol30d*100).toFixed(2)}%</strong></li>
+                <li>Volume trend (7d vs 30d): <strong>{pc(data.pick.volTrend7d)}</strong></li>
+              </ul>
+              <div className="mt-4 flex gap-2 flex-wrap items-center">
+                <a className="text-blue-600 underline" href={`https://bitvavo.com/en/trade/${data.pick.market}`} target="_blank" rel="noreferrer">Open on Bitvavo</a>
+                <span className="opacity-40">•</span>
+                <a className="text-blue-600 underline" href={shareUrl} target="_blank" rel="noreferrer">Share</a>
+                <span className="opacity-40">•</span>
+                <button onClick={markAsBought} className="px-3 py-1.5 rounded-xl border bg-white hover:bg-gray-50 text-sm">Mark as bought</button>
+              </div>
+            </div>
+            <div>
+              <div className="bg-gray-50 rounded-xl p-4 text-sm">
+                <p className="font-medium">Budget</p>
+                <p>Recommended buy: <strong>€50</strong> in {data.pick.base} this month.</p>
+                <p className="mt-3 text-xs opacity-70">This tool is informational only and not financial advice. Markets are risky; do your own research.</p>
+              </div>
+            </div>
+          </div>
+        )}
+        {!loading && !data?.pick && (
+          <p className="text-sm">No eligible coin found under €1 with enough liquidity. Try again later.</p>
+        )}
+      </Card>
+
+      <Card title="Top 5 Candidates">
+        {!loading && data?.top5?.length>0 && (
+          <Table
+            columns={["#","Base","Market","Score","Price","24h EUR Vol","7d","30d","VolTrend","Vol 30d stdev"]}
+            rows={data.top5.map((r:any,i:number)=>[
+              i+1,
+              r.base,
+              r.market,
+              r.score.toFixed(1),
+              euro(r.price),
+              euro(r.volumeQuote),
+              pc(r.mom7d),
+              pc(r.mom30d),
+              pc(r.volTrend7d),
+              (r.vol30d*100).toFixed(2)+"%"
+            ])}
+          />
+        )}
+        {!loading && (!data?.top5 || data.top5.length===0) && <p className="text-sm">No candidates.</p>}
+      </Card>
+
+      <Card title="Export">
+        <button
+          className="px-4 py-2 rounded-xl border bg-white hover:bg-gray-50"
+          onClick={()=>{
+            const rows = [["base","market","score","price","volumeQuote","mom7d","mom30d","volTrend7d","vol30d"]]
+              .concat((data?.top5||[]).map((r:any)=>[
+                r.base,r.market,r.score,r.price,r.volumeQuote,r.mom7d,r.mom30d,r.volTrend7d,r.vol30d
+              ]));
+            const csv = rows.map(r=>r.join(',')).join('
+');
+            const blob = new Blob([csv], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url; a.download = `nevercare-top5-${data?.month||'now'}.csv`; a.click();
+            URL.revokeObjectURL(url);
+          }}
+        >Download Top‑5 CSV</button>
+      </Card>
+    </>
+  );
+}
+```
+
+---
+
+## 🧩 src/components/Card.tsx
+```tsx
+export default function Card({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) {
+  return (
+    <section className="bg-white rounded-2xl shadow p-5 mb-5">
+      <div className="flex items-start justify-between gap-4 mb-3">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        {aside}
+      </div>
+      <div>{children}</div>
+    </section>
+  );
+}
+```
+
+---
+
+## 🧩 src/components/Badge.tsx
+```tsx
+export default function Badge({ children }: { children: React.ReactNode }) {
+  return <span className="inline-block text-xs px-2 py-1 rounded-full bg-gray-100 border">{children}</span>;
+}
+```
+
+---
+
+## 🧩 src/components/Spinner.tsx
+```tsx
+export default function Spinner() {
+  return (
+    <div className="animate-spin h-5 w-5 border-2 border-gray-300 border-t-transparent rounded-full" />
+  );
+}
+```
+
+---
+
+## 🧩 src/components/Table.tsx
+```tsx
+export default function Table({ columns, rows }: { columns: string[]; rows: (string|number)[][] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-separate border-spacing-y-2">
+        <thead>
+          <tr>
+            {columns.map((c,i)=>(<th key={i} className="text-left text-xs uppercase tracking-wide opacity-60 pb-2">{c}</th>))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r,ri)=>(
+            <tr key={ri} className="bg-white rounded-xl shadow">
+              {r.map((cell,ci)=>(<td key={ci} className="p-3 text-sm">{cell}</td>))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+```
+
+---
+
+## 🧰 src/lib/util.ts
+```ts
+export const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
+
+export function mean(xs: number[]): number {
+  if (!xs.length) return 0;
+  return xs.reduce((a,b)=>a+b,0) / xs.length;
+}
+export function stdev(xs: number[]): number {
+  if (xs.length < 2) return 0;
+  const m = mean(xs);
+  const v = mean(xs.map(x => (x - m) ** 2));
+  return Math.sqrt(v);
+}
+export function pct(a: number, b: number) {
+  if (b === 0) return 0;
+  return (a - b) / b;
+}
+export function yyyymm(d = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {year:'numeric', month:'2-digit'}).format(d);
+}
+export const isStable = (base: string) => {
+  const s = base.toUpperCase();
+  const set = new Set(["USDT","USDC","DAI","EURC","EUROE","EUROC","EURS","EURE","EUROP","TETHER","USDS"]);
+  return set.has(s) || s.includes("EUR");
+}
+```
+
+---
+
+## 🌐 src/lib/bitvavo.ts
+```ts
+import { Candle, MarketTicker, Ticker24h } from "@/src/types";
+
+const BASE = "https://api.bitvavo.com/v2";
+
+async function get<T>(path: string, params?: Record<string,string|number>): Promise<T> {
+  const url = new URL(BASE + path);
+  if (params) for (const [k,v] of Object.entries(params)) url.searchParams.set(k, String(v));
+  const r = await fetch(url.toString(), { next: { revalidate: 60 } });
+  if (!r.ok) throw new Error(`Bitvavo ${path} ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
+export async function getMarketsEUR() {
+  const markets = await get<any[]>("/markets");
+  return markets.filter(m => m.quote === "EUR");
+}
+
+export async function getTickerPrices(): Promise<MarketTicker[]> {
+  const rows = await get<any[]>("/ticker/price");
+  return rows.map(r => ({ market: r.market, price: Number(r.price) }));
+}
+
+export async function getTicker24h(): Promise<Ticker24h[]> {
+  const rows = await get<any[]>("/ticker/24h");
+  return rows.map(r => ({
+    market: r.market,
+    volume: Number(r.volume || 0),
+    volumeQuote: Number(r.volumeQuote || 0),
+    high: Number(r.high || 0), low: Number(r.low || 0),
+    open: Number(r.open || 0), last: Number(r.last || 0)
+  }));
+}
+
+export async function getCandles(market: string, limit = 35): Promise<Candle[]> {
+  // 1d candles for 35 days to compute 30d & 7d
+  return get<Candle[]>(`/${market}/candles`, { interval: "1d", limit });
+}
+```
+
+---
+
+## 🧮 src/lib/scoring.ts
+```ts
+import { Candle, Candidate, ScoreRow } from "@/src/types";
+import { mean, stdev, pct } from "./util";
+
+export function computeFromCandles(candles: Candle[]) {
+  // candles sorted oldest..newest per Bitvavo spec
+  const closes = candles.map(c => c[4]);
+  const vols = candles.map(c => c[5]);
+  const n = closes.length;
+  if (n < 31) return { mom7d: 0, mom30d: 0, vol30d: 0, volTrend7d: 0 };
+
+  const last = closes[n-1];
+  const d7 = closes[n-8];
+  const d30 = closes[n-31];
+
+  const mom7d = pct(last, d7);
+  const mom30d = pct(last, d30);
+
+  // daily returns for 30d
+  const rets: number[] = [];
+  for (let i=n-30; i<n; i++) {
+    const prev = closes[i-1];
+    if (prev) rets.push(pct(closes[i], prev));
+  }
+  const vol30d = stdev(rets);
+
+  // volume trend: 7d avg vs 30d avg (ratio - 1)
+  const v7 = mean(vols.slice(n-7));
+  const v30 = mean(vols.slice(n-30));
+  const volTrend7d = v30 === 0 ? 0 : (v7 / v30) - 1;
+
+  return { mom7d, mom30d, vol30d, volTrend7d };
+}
+
+export function scoreRow(c: Candidate, metrics: ReturnType<typeof computeFromCandles>): ScoreRow {
+  const { mom7d, mom30d, vol30d, volTrend7d } = metrics;
+
+  // Normalize pieces
+  const cap30 = Math.min(mom30d, 2.0); // cap at +200%
+  const m30 = (cap30 + 1) * 50; // approx 0..100 around -100..+100%
+  const m7 = (Math.min(mom7d, 1.0) + 1) * 50;
+  const vt = Math.max(Math.min(volTrend7d, 1.0), -1.0); // -100%..+100%
+  const vtN = (vt + 1) * 50;
+  const volN = 100 - Math.min(vol30d * 500, 100); // lower vol ⇒ higher score
+
+  const score = 0.40*m30 + 0.30*m7 + 0.20*vtN + 0.10*volN;
+
+  return { ...c, mom7d, mom30d, vol30d, volTrend7d, score: Math.max(0, Math.min(100, score)) };
+}
+```
+
+---
+
+## 🗄 src/lib/storage.ts
+```ts
+import { createClient } from "@supabase/supabase-js";
+import { MonthlyAdvice } from "@/src/types";
+import { yyyymm } from "./util";
+
+const url = process.env.SUPABASE_URL;
+const service = process.env.SUPABASE_SERVICE_ROLE;
+
+let supabase = url && service ? createClient(url, service) : null;
+
+// In-memory fallback (ok on a VPS process; resets on serverless cold start)
+const mem: Record<string, MonthlyAdvice> = {};
+const purchases: Record<string, string> = {}; // YYYY-MM -> BASE
+
+export async function getAdvice(month = yyyymm()): Promise<MonthlyAdvice | null> {
+  if (supabase) {
+    const { data, error } = await supabase.from('advice').select('*').eq('month', month).maybeSingle();
+    if (error) throw error;
+    return data as MonthlyAdvice | null;
+  }
+  return mem[month] || null;
+}
+
+export async function saveAdvice(row: MonthlyAdvice) {
+  if (supabase) {
+    const { error } = await supabase.from('advice').upsert(row, { onConflict: 'month' });
+    if (error) throw error;
+    return;
+  }
+  mem[row.month] = row;
+}
+
+export async function markPurchase(month: string, base: string) {
+  if (supabase) {
+    const { error } = await supabase.from('purchases').upsert({ month, base });
+    if (error) throw error;
+    return;
+  }
+  purchases[month] = base;
+}
+
+export async function lastPurchasedBases(sinceMonths = 6): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (supabase) {
+    const { data, error } = await supabase.from('purchases').select('*').order('month', { ascending: false }).limit(24);
+    if (error) throw error;
+    const now = new Date();
+    for (const r of data || []) {
+      const [yy, mm] = String(r.month).split('-').map(Number);
+      const dt = new Date(yy, (mm||1)-1, 1);
+      const diff = (now.getFullYear()-dt.getFullYear())*12 + (now.getMonth()-dt.getMonth());
+      if (diff <= sinceMonths) out.add(r.base);
+    }
+    return out;
+  }
+  // memory fallback
+  const now = new Date();
+  for (const [m, b] of Object.entries(purchases)) {
+    const [yy, mm] = m.split('-').map(Number);
+    const dt = new Date(yy, (mm||1)-1, 1);
+    const diff = (now.getFullYear()-dt.getFullYear())*12 + (now.getMonth()-dt.getMonth());
+    if (diff <= sinceMonths) out.add(b);
+  }
+  return out;
+}
+```
+
+---
+
+## 📐 src/types.ts
+```ts
+export type MarketTicker = {
+  market: string;    // e.g. "ADA-EUR"
+  price: number;     // latest price (EUR)
+};
+
+export type Ticker24h = {
+  market: string;
+  volume: number;        // base volume
+  volumeQuote: number;   // quote volume (EUR)
+  high: number; low: number;
+  open: number; last: number;
+};
+
+export type Candle = [number, number, number, number, number, number];
+// [ timestamp(ms), open, high, low, close, volume ]
+
+export type Candidate = {
+  market: string;
+  base: string;
+  price: number;
+  volumeQuote: number;
+};
+
+export type ScoreRow = Candidate & {
+  mom7d: number;   // %
+  mom30d: number;  // %
+  vol30d: number;  // stdev of daily returns
+  volTrend7d: number; // 7d avg volume vs 30d avg (ratio - 1)
+  score: number;   // 0..100
+};
+
+export type MonthlyAdvice = {
+  month: string; // YYYY-MM
+  pick: ScoreRow | null;
+  top5: ScoreRow[];
+  generatedAt: string; // ISO
+};
+```
+
+---
+
+## 🧪 API — src/app/api/recommend/route.ts
+```ts
+import { NextRequest, NextResponse } from "next/server";
+import { getMarketsEUR, getTickerPrices, getTicker24h, getCandles } from "@/src/lib/bitvavo";
+import { isStable, yyyymm } from "@/src/lib/util";
+import { computeFromCandles, scoreRow } from "@/src/lib/scoring";
+import { Candidate, MonthlyAdvice, ScoreRow } from "@/src/types";
+import { getAdvice, saveAdvice, lastPurchasedBases } from "@/src/lib/storage";
+
+const MIN_VOLUME_EUR = 50_000;
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const month = searchParams.get('month') || yyyymm();
+  const force = searchParams.get('force') === '1';
+
+  if (!force) {
+    const cached = await getAdvice(month);
+    if (cached) return NextResponse.json(cached, { headers: { 'Cache-Control': 's-maxage=3600' }});
+  }
+
+  // 1) Markets & prices
+  const [markets, prices, stats24] = await Promise.all([
+    getMarketsEUR(),
+    getTickerPrices(),
+    getTicker24h()
+  ]);
+  const eurMarkets = new Set(markets.map((m:any) => m.market));
+  const tick = prices.filter(p => eurMarkets.has(p.market));
+
+  // 2) Price filter ≤ 1 EUR + exclude stables
+  const cands0: Candidate[] = tick
+    .filter(t => t.price <= 1.0)
+    .map(t => ({ market: t.market, base: t.market.split('-')[0], price: t.price, volumeQuote: 0 }))
+    .filter(c => !isStable(c.base));
+
+  if (!cands0.length) return NextResponse.json({ month, pick: null, top5: [], generatedAt: new Date().toISOString() });
+
+  // 3) Liquidity filter with 24h stats
+  const volMap = new Map(stats24.map(t => [t.market, t.volumeQuote]));
+  const cands = cands0
+    .map(c => ({ ...c, volumeQuote: volMap.get(c.market) || 0 }))
+    .filter(c => c.volumeQuote >= MIN_VOLUME_EUR);
+
+  // 4) Metrics per candidate (candles)
+  const rows: ScoreRow[] = [];
+  for (const c of cands) {
+    try {
+      const candles = await getCandles(c.market, 35);
+      const met = computeFromCandles(candles);
+      const row = scoreRow(c, met);
+      rows.push(row);
+    } catch (e) {
+      // ignore markets with bad data
+    }
+  }
+
+  // 5) Diversification: exclude last 6 months bases
+  const recent = await lastPurchasedBases(6);
+  const filtered = rows.filter(r => !recent.has(r.base));
+  const sorted = (filtered.length ? filtered : rows).sort((a,b)=>b.score-a.score);
+  const top5 = sorted.slice(0,5);
+  const pick = top5[0] ?? null;
+
+  const payload: MonthlyAdvice = {
+    month,
+    pick,
+    top5,
+    generatedAt: new Date().toISOString()
+  };
+
+  await saveAdvice(payload);
+  return NextResponse.json(payload, { headers: { 'Cache-Control': 's-maxage=3600' }});
+}
+```
+
+---
+
+## ⏰ API — src/app/api/cron/route.ts
+```ts
+import { NextRequest, NextResponse } from "next/server";
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const secret = process.env.CRON_SECRET;
+  const sent = searchParams.get('secret');
+  if (!secret || sent !== secret) {
+    return new NextResponse('Forbidden', { status: 403 });
+  }
+  // Trigger fresh compute for current month
+  const base = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+  const res = await fetch(`${base}/api/recommend?force=1`, { cache: 'no-store' });
+  const data = await res.json();
+  return NextResponse.json({ ok: true, recomputed: data.month, pick: data?.pick?.base ?? null });
+}
+```
+
+---
+
+## ✅ API — src/app/api/purchase/route.ts
+```ts
+import { NextRequest, NextResponse } from 'next/server';
+import { markPurchase } from '@/src/lib/storage';
+import { yyyymm } from '@/src/lib/util';
+
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(()=>null) as { month?: string; base?: string; pin?: string } | null;
+  if (!body?.base) return new NextResponse('Missing base', { status: 400 });
+
+  // Optional protection with a shared secret PIN
+  const required = process.env.PURCHASE_SECRET;
+  if (required) {
+    const pin = body.pin || req.headers.get('x-purchase-pin') || '';
+    if (pin !== required) return new NextResponse('Forbidden', { status: 403 });
+  }
+
+  const month = body.month || yyyymm();
+  await markPurchase(month, body.base.toUpperCase());
+  return NextResponse.json({ ok: true, month, base: body.base.toUpperCase() });
+}
+```
+
+---
+
+## ℹ️ README (korte stappen)
+1) **Repo**: zet deze bestanden in GitLab (nieuwe repo).  
+2) **Env**: maak `.env.local` op basis van `.env.example`.  
+3) **Install**: `pnpm i` (of `npm i`).  
+4) **Dev**: `pnpm dev` → http://localhost:3000  
+5) **Deploy**: Vercel/Netlify/VPS. Voor Vercel: stel `CRON_SECRET` en (optioneel) `PURCHASE_SECRET` in, voeg `app.nevercare.nl` als domain, zet cron op `/api/cron?secret=...`.  
+6) **Embed**: gebruik `public/embed.html` of iframe snippet op WordPress.
+
+> **Supabase (optioneel)**: maak de tabellen aan:
+> ```sql
+> create table if not exists advice (
+>   month text primary key,
+>   pick jsonb,
+>   top5 jsonb,
+>   generatedAt text
+> );
+> create table if not exists purchases (
+>   month text primary key,
+>   base text
+> );
+> ```
+> Zet `SUPABASE_URL` en `SUPABASE_SERVICE_ROLE` in de env vars en redeploy.
